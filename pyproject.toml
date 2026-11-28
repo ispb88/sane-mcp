@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sane-mcp"
+version = "0.1.0"
+description = "MCP server for scanning (SANE), with previews and short-lived download links (S3-compatible storage), for any MCP client"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["mcp>=2.3,<3", "boto3>=1.35", "python-sane>=2.9", "pillow>=10.1"]
+
+[tool.setuptools]
+py-modules = ["sane_mcp"]
+
+[project.scripts]
+sane-mcp = "sane_mcp:main"

@@ -1,0 +1,35 @@
+# Example systemd unit: run as a dedicated user with almost no access. Adjust paths, user and addresses.
+[Unit]
+Description=sane-mcp (scanning)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sane-mcp
+Group=sane-mcp
+Environment=MCP_PORT=8711 MCP_PATH=/mcp
+# Public hostname(s) your reverse proxy / tunnel uses (needed for the Host/Origin checks):
+Environment=MCP_PUBLIC_HOST=mcp.example.com
+Environment=MCP_SCAN_DIR=/var/lib/sane-mcp/scans
+Environment=HOME=/tmp
+# Optional: Environment="MCP_SCANNER=escl:https://192.0.2.10:443"
+EnvironmentFile=/etc/sane-mcp/s3.env
+ExecStart=/opt/sane-mcp/venv/bin/sane-mcp --http
+Restart=on-failure
+
+ProtectSystem=strict
+ProtectHome=yes
+StateDirectory=sane-mcp
+ReadWritePaths=/var/lib/sane-mcp
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

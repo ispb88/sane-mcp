@@ -1,0 +1,8 @@
+# This machine's deployment (paths, hostnames) and backups stay local.
+deploy/
+*.bak*
+__pycache__/
+*.env
+!examples/*.env.example
+build/
+*.egg-info/
