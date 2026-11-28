@@ -25,13 +25,13 @@ It works for assistants that run elsewhere, such as web or mobile clients, as we
 
 ## Install
 
-Needs Linux with SANE and a supported scanner, Python 3.11+, and the libsane development headers (or your
-distro's `python-sane` package).
+Needs Linux with SANE and a supported scanner, and Python 3.11+. Installing builds `python-sane`, so it
+also needs a C compiler and the SANE development headers (`libsane-dev` on Debian/Ubuntu; included with the `sane` package on Arch).
 
 ```sh
-python -m venv venv && venv/bin/pip install .
-venv/bin/sane-mcp               # stdio, for local clients
-venv/bin/sane-mcp --http        # HTTP on 127.0.0.1:8711/mcp
+pipx install sane-mcp          # or: uv tool install sane-mcp
+sane-mcp                       # stdio, for local clients
+sane-mcp --http                # HTTP on 127.0.0.1:8711/mcp
 ```
 
 For a local client that starts servers itself:
@@ -40,7 +40,7 @@ For a local client that starts servers itself:
 {
   "mcpServers": {
     "scanner": {
-      "command": "/path/to/venv/bin/sane-mcp",
+      "command": "sane-mcp",
       "env": { "MCP_SCAN_DIR": "/home/me/Scans" }
     }
   }
