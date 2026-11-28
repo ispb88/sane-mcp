@@ -27,6 +27,11 @@ from mcp.server.mcpserver.exceptions import ToolError  # the only errors whose m
 from mcp.server.transport_security import TransportSecuritySettings
 
 SCAN_DIR = Path(os.environ.get("MCP_SCAN_DIR") or Path.home() / "Documents" / "Scans")
+# How long scan download links work, in minutes (S3 presigned links last at most 7 days).
+LINK_MINUTES = int(os.environ.get("MCP_SCAN_LINK_MINUTES") or 5)
+if not 1 <= LINK_MINUTES <= 7 * 24 * 60:
+    sys.exit("MCP_SCAN_LINK_MINUTES must be between 1 and 10080 (7 days)")
+LINK_VALID = f"{LINK_MINUTES} minute{'' if LINK_MINUTES == 1 else 's'}"
 
 _public = [h.strip() for h in os.environ.get("MCP_PUBLIC_HOST", "").split(",") if h.strip()]
 # Browser origins allowed to call the server, besides localhost and the public hosts (comma-separated).
@@ -256,7 +261,7 @@ SCAN_DOC = """Scan a document. Returns the saved file name and watermarked, low-
     chosen, so whenever pages may be in the feeder use auto or adf.
 
     upload=True also uploads the full-quality file and returns a download link valid
-    for 5 minutes (only ask for it when the actual file is needed, e.g. to save or send it).
+    for """ + LINK_VALID + """ (only ask for it when the actual file is needed, e.g. to save or send it).
 
     name: optional file name stem, e.g. "lease-signed".
     Tool names: source """ + "|".join(SOURCE_KEYS) + ", mode " + "|".join(MODE_KEYS) + """.
@@ -365,7 +370,7 @@ def list_scans(limit: int = 20) -> str:
 @mcp.tool()
 def get_scan(filename: str, first_page: int = 1, upload: bool = False) -> list:
     """Show a saved scan's pages as watermarked preview images (up to 5 per call, starting at
-    first_page). upload=True also returns a 5-minute download link to the full-quality file."""
+    first_page). upload=True also returns a download link to the full-quality file."""
     path = scan_file(filename)
     total = len(list(preview_folder(path).glob("p*.jpg")))
     extra = share_scan_files([path]) if upload else [offer_link([path.name])]
@@ -376,7 +381,7 @@ def get_scan(filename: str, first_page: int = 1, upload: bool = False) -> list:
 # Settings: S3_ENDPOINT_URL (e.g. https://s3.us-east-1.amazonaws.com), S3_REGION (default us-east-1),
 # S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY; optional S3_ADDRESSING_STYLE (path|virtual|auto).
 # Private bucket; only this server holds a key. scan/get_scan(upload=True) upload the full-quality
-# file and return a presigned download link (5 min); nothing else is ever shared.
+# file and return a presigned download link (MCP_SCAN_LINK_MINUTES); nothing else is ever shared.
 
 S3_BUCKET = os.environ.get("S3_BUCKET", "")
 _s3 = None
@@ -397,26 +402,23 @@ def s3():
     return _s3
 
 
-SCAN_LINK_TTL = 300  # download links for full scans expire after 5 minutes
-
-
 def offer_link(names: list[str]) -> str:
     """The note sent with previews when no link was asked for: the full file exists, so offer it."""
     return ("These are low-quality previews. The full-quality file is saved on the scanner's computer: "
             "offer the user a download link to it (get_scan(filename, upload=True) gives one, valid "
-            "for 5 minutes) for: " + ", ".join(names))
+            "for " + LINK_VALID + ") for: " + ", ".join(names))
 
 
 def share_scan_files(paths: list[Path]) -> list[str]:
-    """Upload saved scan files to the private bucket; return lines with 5-minute download links."""
+    """Upload saved scan files to the private bucket; return lines with download links."""
     client, lines = s3(), []
     for path in paths:
         key = f"scans/{secrets.token_hex(8)}/{path.name}"
         ctype = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}.get(path.suffix.lower(), "application/octet-stream")
         client.upload_file(str(path), S3_BUCKET, key, ExtraArgs={"ContentType": ctype})
-        url = client.generate_presigned_url("get_object", Params={"Bucket": S3_BUCKET, "Key": key}, ExpiresIn=SCAN_LINK_TTL)
+        url = client.generate_presigned_url("get_object", Params={"Bucket": S3_BUCKET, "Key": key}, ExpiresIn=LINK_MINUTES * 60)
         lines.append(f"{path.name}: {url}")
-    return ["Full-quality file(s), download links valid for 5 minutes "
+    return ["Full-quality file(s), download links valid for " + LINK_VALID + " "
             "(download them with an HTTP client, e.g. curl -sS -o <name> \"<link>\"):", *lines]
 
 
