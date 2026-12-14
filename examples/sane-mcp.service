@@ -12,7 +12,6 @@ Environment=MCP_PORT=8711 MCP_PATH=/mcp
 Environment=MCP_PUBLIC_HOST=mcp.example.com
 Environment=MCP_SCAN_DIR=/var/lib/sane-mcp/scans
 Environment=HOME=/tmp
-# Optional: Environment="MCP_SCANNER=escl:https://192.0.2.10:443"
 EnvironmentFile=/etc/sane-mcp/s3.env
 ExecStart=/opt/sane-mcp/venv/bin/sane-mcp --http
 Restart=on-failure

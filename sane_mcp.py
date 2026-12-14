@@ -8,7 +8,6 @@ Run: sane-mcp            -> stdio
 """
 
 import io
-import json
 import os
 import re
 import secrets
@@ -56,29 +55,25 @@ HTTP_SETTINGS = dict(
 # ===================== Scanning =====================
 
 # Scanning goes through libsane (python-sane); pages come back as Pillow images, which also make the
-# previews and the PDFs. MCP_SCANNER: SANE device name (default: the first device found).
-# MCP_SCAN_SOURCES / MCP_SCAN_MODES: optional JSON maps from the tool's names to the device's own
-# option values, e.g. {"adf": "ADF Front", "flatbed": "Flatbed"}; the keys become the tool's choices.
-# Without them, the device's source/mode choices are matched by name (feeder/flatbed, color/gray/lineart).
-# MCP_SCAN_NOTES: optional extra guidance appended to the scan tool's description (device quirks).
+# previews and the PDFs. Every scanner SANE finds can be used; tools take an optional scanner argument
+# (default: the first one found). Clients can only pick scanners SANE found, never an arbitrary device
+# name (a SANE "net:" name could reach any host). A device's source/mode choices are matched to the
+# tool's names by their words (feeder/flatbed, color/gray/lineart); its own names are accepted too.
 PREVIEW_PX = 1200      # longest side of preview images sent to the client
 PREVIEW_MAX_PAGES = 5  # per tool call; use get_scan for the rest
 PREVIEW_DIR = ".previews"  # inside the scans folder: one subfolder of page previews per saved file
 
-SOURCES: dict[str, str] = json.loads(os.environ.get("MCP_SCAN_SOURCES") or "{}")
-MODES: dict[str, str] = json.loads(os.environ.get("MCP_SCAN_MODES") or "{}")
-SOURCE_KEYS = tuple(SOURCES) or ("adf", "flatbed", "adf_duplex")
-MODE_KEYS = tuple(MODES) or ("color", "gray", "bw")
 SOURCE_WORDS = {"flatbed": ("flatbed", "platen", "glass"), "adf_duplex": ("duplex",),
                 "adf": ("adf", "feeder", "automatic document")}
 MODE_WORDS = {"color": ("color", "colour"), "gray": ("gray", "grey"),
               "bw": ("lineart", "black", "binary", "halftone", "mono")}
 PAPER = {"letter": (215.9, 279.4), "legal": (215.9, 355.6), "a4": (210.0, 297.0)}
 
-_sane_lock = threading.Lock()  # libsane isn't thread-safe; tools may run concurrently
+_sane_lock = threading.Lock()  # libsane isn't thread-safe (even across devices); tools may run concurrently
 _sane_ready = False
-_device: str | None = os.environ.get("MCP_SCANNER") or None
-_choices: dict[str, list[str]] = {}
+_device: str | None = None  # the default scanner, pinned once chosen (discovery order can change)
+_devices: list[tuple[str, str, str, str]] | None = None  # discovery is slow: cached until a refresh
+_choices: dict[str, dict[str, list[str]]] = {}  # per device: {"source"/"mode": allowed values}
 
 
 def _sane_init() -> None:
@@ -88,29 +83,50 @@ def _sane_init() -> None:
         _sane_ready = True
 
 
-def sane_devices() -> list[tuple[str, str, str, str]]:
-    with _sane_lock:
-        _sane_init()
-        try:
-            return sane.get_devices()
-        except _sane.error as e:
-            raise ToolError(f"scanner error: {e}")
+def known_scanners(refresh: bool = False) -> list[tuple[str, str, str, str]]:
+    """(device, vendor, model, type) of every scanner SANE finds."""
+    global _devices
+    if _devices is None or refresh:
+        with _sane_lock:
+            _sane_init()
+            try:
+                _devices = sane.get_devices()
+            except _sane.error as e:
+                raise ToolError(f"scanner error: {e}")
+    return list(_devices)
 
 
-def scanner() -> str:
+def describe(d: tuple[str, str, str, str]) -> str:
+    what = f"{d[1]} {d[2]}".strip()
+    return f"{d[0]} ({what})" if what else d[0]
+
+
+def resolve_scanner(choice: str | None = None) -> str:
+    """The device name for a scanner choice: a device name, or a part of one scanner's device name,
+    make or model. None or empty: the default scanner."""
     global _device
-    if not _device:
-        found = sane_devices()
-        if not found:
-            raise ToolError("no scanner found (set MCP_SCANNER to the SANE device name)")
-        _device = found[0][0]
-    return _device
+    if not choice:
+        if not _device:
+            found = known_scanners()
+            if not found:
+                raise ToolError("no scanner found")
+            _device = found[0][0]
+        return _device
+    for refresh in (False, True):  # a scanner that's new since the last discovery needs a refresh
+        found = known_scanners(refresh)
+        if any(d[0] == choice for d in found):
+            return choice
+        hits = [d for d in found if choice.lower() in " ".join(d[:3]).lower()]
+        if len(hits) == 1:
+            return hits[0][0]
+        if hits:
+            raise ToolError(f"{choice!r} matches several scanners: {'; '.join(map(describe, hits))}. Give more of the name")
+    raise ToolError(f"no scanner matches {choice!r}; scanners found: {'; '.join(map(describe, found)) or 'none'}")
 
 
 @contextmanager
-def open_scanner():
-    """The scanner, opened for exclusive use; SANE errors become messages for the caller."""
-    name = scanner()
+def open_scanner(name: str):
+    """The scanner (a device name), opened for exclusive use; SANE errors become messages for the caller."""
     with _sane_lock:
         _sane_init()
         try:
@@ -130,24 +146,22 @@ def option_constraints(dev) -> dict[str, object]:
     return {o[1]: o[8] for o in dev.get_options() if o[1]}
 
 
-def device_choices(option: str) -> list[str]:
+def device_choices(name: str, option: str) -> list[str]:
     """The device's allowed values for its source or mode option."""
-    if not _choices:  # read once for both; an empty answer isn't cached
-        with open_scanner() as dev:
+    if name not in _choices:  # read once for both; an empty answer isn't cached
+        with open_scanner(name) as dev:
             found = {k: list(v) for k, v in option_constraints(dev).items()
                      if k in ("source", "mode") and isinstance(v, list)}
         if not found:
             return []
-        _choices.update(found)
-    return _choices.get(option, [])
+        _choices[name] = found
+    return _choices[name].get(option, [])
 
 
-def device_value(kind: str, key: str) -> str:
+def device_value(name: str, kind: str, key: str) -> str:
     """Map a tool name (adf, gray, ...) or one of the device's own values to the device's value."""
-    fixed, words = (SOURCES, SOURCE_WORDS) if kind == "source" else (MODES, MODE_WORDS)
-    if key in fixed:
-        return fixed[key]
-    choices = device_choices(kind)
+    words = SOURCE_WORDS if kind == "source" else MODE_WORDS
+    choices = device_choices(name, kind)
     if key in choices:
         return key
     if key not in words:
@@ -160,10 +174,10 @@ def device_value(kind: str, key: str) -> str:
     return hits[0]
 
 
-def optional_source(key: str) -> str | None:
+def optional_source(name: str, key: str) -> str | None:
     """The device's source for a tool name (adf, flatbed), or None if it has none."""
     try:
-        return device_value("source", key)
+        return device_value(name, "source", key)
     except ToolError:
         return None
 
@@ -173,21 +187,24 @@ def is_glass(device_source: str) -> bool:
 
 
 @mcp.tool()
-def list_scan_sources() -> str:
-    """Show the scanner in use, its own source and mode names, and which of them the scan tool's
-    names (adf, flatbed, color, gray, ...) map to. scan accepts either kind of name."""
-    lines = [f"Scanner: {scanner()}"]
-    for kind, keys in (("source", SOURCE_KEYS), ("mode", MODE_KEYS)):
-        lines.append(f"\n{kind.capitalize()}s offered by the scanner: {', '.join(device_choices(kind)) or 'none listed'}")
-        for k in keys:
+def list_scan_sources(scanner: str | None = None) -> str:
+    """List the scanners available, then show one scanner (default: the default scanner) with its own
+    source and mode names, and which of them the scan tool's names (adf, flatbed, color, gray, ...)
+    map to. scan accepts either kind of name."""
+    found = known_scanners(refresh=True)
+    name, default = resolve_scanner(scanner), resolve_scanner()
+    lines = []
+    if len(found) > 1:
+        lines += ["Scanners (choose one with scanner=<device name, or a unique part of its name, make or model>):",
+                  *[f"  {'*' if d[0] == default else ' '} {describe(d)}" for d in found], "  (* = default)", ""]
+    lines.append(f"Scanner: {name}" + (" (default)" if name == default and len(found) > 1 else ""))
+    for kind, words in (("source", SOURCE_WORDS), ("mode", MODE_WORDS)):
+        lines.append(f"\n{kind.capitalize()}s offered by the scanner: {', '.join(device_choices(name, kind)) or 'none listed'}")
+        for k in words:
             try:
-                lines.append(f"  {k:<11} -> {device_value(kind, k)}")
+                lines.append(f"  {k:<11} -> {device_value(name, kind, k)}")
             except ToolError:
                 lines.append(f"  {k:<11} -> (not available on this scanner)")
-    if not os.environ.get("MCP_SCANNER"):
-        found = sane_devices()
-        if len(found) > 1:
-            lines.append("\nScanners found (set MCP_SCANNER to choose): " + "; ".join(f"{d[0]} ({d[1]} {d[2]})".strip() for d in found))
     return "\n".join(lines)
 
 
@@ -264,32 +281,36 @@ SCAN_DOC = """Scan a document. Returns the saved file name and watermarked, low-
     for """ + LINK_VALID + """ (only ask for it when the actual file is needed, e.g. to save or send it).
 
     name: optional file name stem, e.g. "lease-signed".
-    Tool names: source """ + "|".join(SOURCE_KEYS) + ", mode " + "|".join(MODE_KEYS) + """.
-    """ + (("\n    " + os.environ["MCP_SCAN_NOTES"]) if os.environ.get("MCP_SCAN_NOTES") else "")
+    scanner: which scanner to use, if there are several (list_scan_sources lists them): a device
+    name, or a unique part of its name, make or model. Default: the default scanner.
+    Tool names: source """ + "|".join(SOURCE_WORDS) + ", mode " + "|".join(MODE_WORDS) + """.
+    """
 
 
 @mcp.tool(description=SCAN_DOC)
 def scan(
     source: str = "auto",
-    mode: str = "gray" if "gray" in MODE_KEYS else MODE_KEYS[0],
+    mode: str = "gray",
     resolution: Literal[150, 200, 300, 600] = 300,
     paper: Literal["letter", "legal", "a4"] = "letter",
     format: Literal["pdf", "png", "jpeg"] = "pdf",
     name: str | None = None,
     upload: bool = False,
+    scanner: str | None = None,
 ) -> list:
     ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     stem = (re.sub(r"[^\w.-]+", "-", name).strip("-.") if name else "") or f"scan_{ts}"
+    device = resolve_scanner(scanner)
     # Device values are looked up before opening the scanner (the lookup may query the device).
-    mod = device_value("mode", mode)
+    mod = device_value(device, "mode", mode)
     if source == "auto":
-        feeder, glass = optional_source("adf"), optional_source("flatbed")
+        feeder, glass = optional_source(device, "adf"), optional_source(device, "flatbed")
         if not (feeder or glass):
             raise ToolError("can't find this scanner's feeder or glass; choose a source (see list_scan_sources)")
     else:
-        chosen = device_value("source", source)
+        chosen = device_value(device, "source", source)
     w, h = PAPER[paper]
-    with open_scanner() as dev:
+    with open_scanner(device) as dev:
         limits = option_constraints(dev)
 
         def clamp(option: str, value: float) -> float:
@@ -342,7 +363,8 @@ def scan(
 
     where = ("glass (flatbed)" if is_glass(used) else
              "document feeder (both sides)" if "duplex" in used.lower() else "document feeder")
-    header = f"Scanned {len(pages)} page(s) from the {where}, saved as: " + ", ".join(p.name for p in saved)
+    on = f" of {device}" if scanner else ""
+    header = f"Scanned {len(pages)} page(s) from the {where}{on}, saved as: " + ", ".join(p.name for p in saved)
     if fell_back:
         header += " (the feeder was empty, so the glass was scanned)"
     elif is_glass(used):

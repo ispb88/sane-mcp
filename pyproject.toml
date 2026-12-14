@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sane-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server for scanning (SANE), with previews and short-lived download links (S3-compatible storage), for any MCP client"
 readme = "README.md"
 license = "MIT"

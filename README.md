@@ -12,8 +12,8 @@ It works for assistants that run elsewhere, such as web or mobile clients, as we
   glass when the feeder is empty.
 - **Full-quality files without exposing your disk.** Scans stay on your machine. When you want the actual
   file, that one file goes to *your* private S3-compatible bucket with a short-lived download link.
-- **Works with quirky scanners.** The scanner, its sources and its modes are detected automatically, with
-  overrides for devices that name them oddly.
+- **Any number of scanners.** Every scanner on your network or USB is found automatically, with its
+  sources and modes. Pick one per scan by name or make, or use the first one found.
 
 ## Tools
 
@@ -21,7 +21,7 @@ It works for assistants that run elsewhere, such as web or mobile clients, as we
 |---|---|
 | `scan` | Scan from the feeder or the glass; returns the file name and previews |
 | `list_scans`, `get_scan` | Saved scans: list, previews, download link |
-| `list_scan_sources` | The scanner's sources and modes, and how the tool's names map to them |
+| `list_scan_sources` | The scanners found, and a scanner's sources and modes and how the tool's names map to them |
 
 ## Install
 
@@ -56,15 +56,13 @@ To run it permanently over HTTP, see `examples/sane-mcp.service` and "Connecting
 | `MCP_PORT`, `MCP_PATH` | `8711`, `/mcp` | HTTP listener (always 127.0.0.1) |
 | `MCP_PUBLIC_HOST` | – | Public hostname(s) in front of it, comma-separated |
 | `MCP_ALLOWED_ORIGINS` | – | Extra browser origins allowed to call it, comma-separated, e.g. `https://app.example.com` |
-| `MCP_SCANNER` | first scanner found | SANE device name, e.g. `escl:https://192.0.2.10:443` |
-| `MCP_SCAN_SOURCES`, `MCP_SCAN_MODES` | matched by name | JSON maps from the tool's names to the scanner's own, e.g. `{"adf": "ADF Front", "flatbed": "Flatbed"}` |
-| `MCP_SCAN_NOTES` | – | Extra guidance for the client about your scanner's quirks |
 | `MCP_SCAN_DIR` | `~/Documents/Scans` | Where scans are saved |
 | `MCP_SCAN_LINK_MINUTES` | `5` | How long download links work, in minutes (up to 10080, 7 days) |
 | `S3_ENDPOINT_URL`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_ADDRESSING_STYLE` | – , `us-east-1`, …, `auto` | Storage for download links; see `examples/s3.env.example`. Scanning works without it |
 
-If the automatic matching picks the wrong source or mode, `list_scan_sources` shows the scanner's own
-names; `scan` accepts those too, or set `MCP_SCAN_SOURCES` / `MCP_SCAN_MODES`.
+Scanners are found automatically; the server only uses scanners it finds. If the automatic matching
+picks the wrong source or mode, `list_scan_sources` shows the scanner's own names, and `scan` accepts
+those too.
 
 ## Connecting remote clients
 
